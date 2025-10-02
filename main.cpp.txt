@@ -1,0 +1,112 @@
+#include <iostream>
+#include <fstream>
+#include <vector>
+#include <sstream>
+#include <iomanip>
+#include <cctype>
+#include "aes.h" // Make sure aes.h and aes.cpp are in the same folder
+
+// Helper: convert hex string to bytes
+std::vector<uint8_t> hexToBytes(const std::string& hex) {
+    std::vector<uint8_t> bytes;
+    for (size_t i = 0; i < hex.length(); i += 2) {
+        std::string byteString = hex.substr(i, 2);
+        uint8_t byte = (uint8_t) strtol(byteString.c_str(), nullptr, 16);
+        bytes.push_back(byte);
+    }
+    return bytes;
+}
+
+// Helper: print bytes as hex
+std::string bytesToHex(const std::vector<uint8_t>& data) {
+    std::stringstream ss;
+    for (uint8_t b : data) ss << std::hex << std::setw(2) << std::setfill('0') << (int)b;
+    return ss.str();
+}
+
+int main() {
+    // --- Read AES key ---
+    std::ifstream keyFile("../data/key.txt");
+    if (!keyFile.is_open()) {
+        std::cerr << "Cannot open key.txt\n";
+        return 1;
+    }
+    std::string keyHex;
+    keyFile >> keyHex;
+    keyFile.close();
+
+    std::vector<uint8_t> key = hexToBytes(keyHex);
+
+    // --- Read Ciphertext ---
+    std::ifstream cipherFile("../data/ciphertext.txt");
+    if (!cipherFile.is_open()) {
+        std::cerr << "Cannot open ciphertext.txt\n";
+        return 1;
+    }
+    std::string cipherHex;
+    cipherFile >> cipherHex;
+    cipherFile.close();
+
+    std::vector<uint8_t> ciphertext = hexToBytes(cipherHex);
+
+    // --- AES ECB Decrypt ---
+    AES128 aes(key.data());
+    std::vector<uint8_t> decrypted(ciphertext.size());
+
+    for (size_t i = 0; i < ciphertext.size(); i += 16) {
+        aes.Decrypt(ciphertext.data() + i, decrypted.data() + i);
+    }
+
+    std::cout << "Decrypted Payload (hex):\n" << bytesToHex(decrypted) << "\n";
+
+    // --- Parse Meter Info ---
+    std::cout << "\n--- Meter Data Records ---\n";
+
+    size_t index = 0;
+    // First 4 bytes -> Meter ID
+    std::string meterID = bytesToHex(std::vector<uint8_t>(decrypted.begin(), decrypted.begin() + 4));
+    index += 4;
+    // Next 2 bytes -> Manufacturer
+    std::string manuCode = bytesToHex(std::vector<uint8_t>(decrypted.begin() + index, decrypted.begin() + index + 2));
+    index += 2;
+    // Next byte -> Status
+    uint8_t statusByte = decrypted[index++];
+    std::cout << "Meter ID: " << meterID << "\n";
+    std::cout << "Manufacturer Code: " << manuCode << "\n";
+    std::cout << "Status Byte: 0x" << std::hex << (int)statusByte << "\n";
+
+    // --- Parse remaining Meter Data Records ---
+    while (index + 3 <= decrypted.size()) {
+        // DI (2 bytes)
+        std::string di = bytesToHex(std::vector<uint8_t>(decrypted.begin() + index, decrypted.begin() + index + 2));
+        index += 2;
+        // Length (1 byte)
+        uint8_t length = decrypted[index++];
+        // Data
+        std::vector<uint8_t> data;
+        if (index + length > decrypted.size()) length = decrypted.size() - index;
+        data.insert(data.end(), decrypted.begin() + index, decrypted.begin() + index + length);
+        index += length;
+
+        std::cout << "DI: " << di << ", Length: " << (int)length << ", Value (hex): " << bytesToHex(data) << "\n";
+
+        // Optional: parse DI 3A86 sub-records
+        if (di == "3A86") {
+            size_t subIndex = 0;
+            int recordNum = 1;
+            std::cout << "\n--- Parsing DI 3A86 Sub-Records ---\n";
+            while (subIndex + 3 <= data.size()) {
+                std::string subDI = bytesToHex(std::vector<uint8_t>(data.begin() + subIndex, data.begin() + subIndex + 2));
+                subIndex += 2;
+                uint8_t subLen = data[subIndex++];
+                std::vector<uint8_t> subData;
+                if (subIndex + subLen > data.size()) subLen = data.size() - subIndex;
+                subData.insert(subData.end(), data.begin() + subIndex, data.begin() + subIndex + subLen);
+                subIndex += subLen;
+                std::cout << "Record " << recordNum++ << ": DI: " << subDI << ", Length: " << (int)subLen << ", Value: " << bytesToHex(subData) << "\n";
+            }
+        }
+    }
+
+    return 0;
+}
